@@ -134,7 +134,6 @@
 .wg-ss-tint {
   position: absolute;
   box-sizing: border-box;
-  border: 1px solid transparent;
   border-radius: 12px;
   pointer-events: none;
 }

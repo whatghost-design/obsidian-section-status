@@ -314,7 +314,6 @@ class TintMarker {
     el.style.width = this.width + 'px';
     el.style.height = this.height + 'px';
     el.style.backgroundColor = rgba(this.color, 0.07);
-    el.style.borderColor = rgba(this.color, 0.22);
     return true;
   }
 }
