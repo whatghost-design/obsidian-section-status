@@ -12,6 +12,7 @@ const VIEW_TYPE = 'wg-section-status-panel';
 
 const DEFAULT_SETTINGS = {
   levels: 'h2', // h2 | h2h3 | all
+  tint: 'section', // section | heading | none
   statuses: [
     { name: '架構', color: '#8b919a', cycle: true },
     { name: '白話', color: '#d4a017', cycle: true },
@@ -224,7 +225,7 @@ function buildDecorations(state, plugin) {
   try {
     live = state.field(editorLivePreviewField);
   } catch (e) { /* 不是 Obsidian 筆記編輯器 */ }
-  if (!live) return Decoration.none;
+  if (!live) return { widgets: Decoration.none, tints: Decoration.none };
 
   const settings = plugin.settings;
   const { sections, strays } = parseDoc(state.doc, settings);
@@ -259,7 +260,38 @@ function buildDecorations(state, plugin) {
   items.sort((a, b) => a.from - b.from || a.to - b.to);
   const builder = new RangeSetBuilder();
   for (const it of items) builder.add(it.from, it.to, it.deco);
-  return builder.finish();
+  return { widgets: builder.finish(), tints: buildTints(state.doc, sections, settings) };
+}
+
+// 整段（標題到下一個同級標題前）鋪一層淡淡的狀態色
+function buildTints(doc, sections, settings) {
+  if (settings.tint === 'none') return Decoration.none;
+  const ranges = [];
+  sections.forEach((sec, idx) => {
+    if (!sec.status) return;
+    const color = colorOf(settings, sec.status);
+    let endLine = doc.lines;
+    if (settings.tint === 'heading') {
+      endLine = sec.line;
+    } else {
+      for (let j = idx + 1; j < sections.length; j++) {
+        if (sections[j].level <= sec.level) { endLine = sections[j].line - 1; break; }
+      }
+      while (endLine > sec.line && !doc.line(endLine).text.trim()) endLine--; // 段尾空行不上色
+    }
+    const lines = [];
+    for (let n = sec.line; n <= endLine; n++) {
+      if (sec.marker && sec.marker.adjacent && n === sec.marker.line) continue; // 藏起來的狀態行
+      lines.push(n);
+    }
+    lines.forEach((n, k) => {
+      let cls = 'wg-ss-tint';
+      if (k === 0) cls += ' wg-ss-tint-first';
+      if (k === lines.length - 1) cls += ' wg-ss-tint-last';
+      ranges.push(Decoration.line({ class: cls, attributes: { style: `--wg-ss-c: ${color}` } }).range(doc.line(n).from));
+    });
+  });
+  return Decoration.set(ranges, true);
 }
 
 function makeField(plugin) {
@@ -275,7 +307,11 @@ function makeField(plugin) {
       }
       return value;
     },
-    provide: (f) => [EditorView.decorations.from(f), EditorView.atomicRanges.of((view) => view.state.field(f))],
+    provide: (f) => [
+      EditorView.decorations.from(f, (v) => v.widgets),
+      EditorView.decorations.from(f, (v) => v.tints),
+      EditorView.atomicRanges.of((view) => view.state.field(f).widgets),
+    ],
   });
 }
 
@@ -456,6 +492,16 @@ class StatusSettingTab extends PluginSettingTab {
         .addOption('all', '所有標題（H2–H6）')
         .setValue(p.settings.levels)
         .onChange(async (v) => { p.settings.levels = v; await p.saveSettings(); }));
+
+    new Setting(el)
+      .setName('底色')
+      .setDesc('用淡淡的狀態色標出這段的範圍，捲動時一眼看出寫到哪。')
+      .addDropdown((d) => d
+        .addOption('section', '整段（標題到下一個標題前）')
+        .addOption('heading', '只有標題那一行')
+        .addOption('none', '不要底色')
+        .setValue(p.settings.tint)
+        .onChange(async (v) => { p.settings.tint = v; await p.saveSettings(); }));
 
     new Setting(el)
       .setName('狀態')

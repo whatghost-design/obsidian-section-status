@@ -5,12 +5,12 @@
   --wg-ss-c: var(--text-muted);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  margin-left: 10px;
-  padding: 1px 9px 1px 7px;
+  gap: 6px;
+  margin-left: 12px;
+  padding: 3px 13px 3px 10px;
   vertical-align: middle;
   font-family: var(--font-interface);
-  font-size: var(--font-ui-smaller);
+  font-size: var(--font-ui-small);
   font-weight: 500;
   line-height: 1.6;
   letter-spacing: 0;
@@ -28,9 +28,8 @@
 }
 
 .wg-ss-dot {
-  --wg-ss-c: var(--text-muted);
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   flex: none;
   border-radius: 50%;
   background: var(--wg-ss-c);
@@ -41,7 +40,7 @@
   color: var(--text-faint);
   background: transparent;
   border: 1px dashed var(--background-modifier-border);
-  padding: 0 8px;
+  padding: 2px 12px;
   opacity: 0;
 }
 
@@ -146,4 +145,19 @@
 
 .wg-ss-row .wg-ss-pill {
   margin-left: 0;
+}
+
+/* 整段淡淡的底色 */
+.markdown-source-view.mod-cm6 .cm-line.wg-ss-tint {
+  background-color: color-mix(in srgb, var(--wg-ss-c) 7%, transparent);
+}
+
+.markdown-source-view.mod-cm6 .cm-line.wg-ss-tint-first {
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.wg-ss-tint-last {
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
 }
