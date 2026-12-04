@@ -5,20 +5,19 @@ const {
   Plugin, PluginSettingTab, Setting, ItemView, MarkdownView, Menu, Notice,
   editorLivePreviewField, debounce,
 } = require('obsidian');
-const { EditorView, Decoration, WidgetType } = require('@codemirror/view');
+const { EditorView, Decoration, WidgetType, layer } = require('@codemirror/view');
 const { StateField, StateEffect, RangeSetBuilder, EditorState } = require('@codemirror/state');
 
 const VIEW_TYPE = 'wg-section-status-panel';
 
 const DEFAULT_SETTINGS = {
   levels: 'h2', // h2 | h2h3 | all
-  tint: 'section', // section | heading | none
   statuses: [
-    { name: '架構', color: '#8b919a', cycle: true },
-    { name: '白話', color: '#d4a017', cycle: true },
-    { name: '潤過', color: '#3b82f6', cycle: true },
-    { name: '完成', color: '#22a06b', cycle: true },
-    { name: '待補', color: '#e5484d', cycle: false },
+    { name: '架構', color: '#8b919a', cycle: true, tint: false },
+    { name: '白話', color: '#d4a017', cycle: true, tint: false },
+    { name: '潤過', color: '#3b82f6', cycle: true, tint: false },
+    { name: '完成', color: '#22a06b', cycle: true, tint: true },
+    { name: '待補', color: '#e5484d', cycle: false, tint: false },
   ],
 };
 
@@ -239,7 +238,7 @@ function buildDecorations(state, plugin) {
   try {
     live = state.field(editorLivePreviewField);
   } catch (e) { /* 不是 Obsidian 筆記編輯器 */ }
-  if (!live) return { widgets: Decoration.none, tints: Decoration.none };
+  if (!live) return { widgets: Decoration.none, tints: [] };
 
   const settings = plugin.settings;
   const { sections, strays } = parseDoc(state.doc, settings);
@@ -279,36 +278,76 @@ function buildDecorations(state, plugin) {
   return { widgets: builder.finish(), tints: buildTints(state.doc, sections, settings) };
 }
 
-// 整段（標題到下一個同級標題前）鋪一層淡淡的狀態色
+// 有底色的狀態（預設只有「完成」）：整段範圍，之後畫成一塊圓角色塊
 function buildTints(doc, sections, settings) {
-  if (settings.tint === 'none') return Decoration.none;
-  const ranges = [];
+  const out = [];
   sections.forEach((sec, idx) => {
     const eff = effectiveStatus(settings, sec);
-    if (eff == null) return;
-    const color = colorOf(settings, eff);
+    const st = settings.statuses.find((x) => x.name === eff);
+    if (!st || !st.tint) return;
     let endLine = doc.lines;
-    if (settings.tint === 'heading') {
-      endLine = sec.line;
-    } else {
-      for (let j = idx + 1; j < sections.length; j++) {
-        if (sections[j].level <= sec.level) { endLine = sections[j].line - 1; break; }
-      }
-      while (endLine > sec.line && !doc.line(endLine).text.trim()) endLine--; // 段尾空行不上色
+    for (let j = idx + 1; j < sections.length; j++) {
+      if (sections[j].level <= sec.level) { endLine = sections[j].line - 1; break; }
     }
-    const lines = [];
-    for (let n = sec.line; n <= endLine; n++) {
-      if (sec.marker && sec.marker.adjacent && n === sec.marker.line) continue; // 藏起來的狀態行
-      lines.push(n);
-    }
-    lines.forEach((n, k) => {
-      let cls = 'wg-ss-tint';
-      if (k === 0) cls += ' wg-ss-tint-first';
-      if (k === lines.length - 1) cls += ' wg-ss-tint-last';
-      ranges.push(Decoration.line({ class: cls, attributes: { style: `background-color: ${rgba(color, 0.09)} !important` } }).range(doc.line(n).from));
-    });
+    while (endLine > sec.line && !doc.line(endLine).text.trim()) endLine--; // 段尾空行不算
+    out.push({ from: sec.from, lastFrom: doc.line(endLine).from, to: doc.line(endLine).to, color: colorOf(settings, eff) });
   });
-  return Decoration.set(ranges, true);
+  return out;
+}
+
+class TintMarker {
+  constructor(left, top, width, height, color) {
+    Object.assign(this, { left, top, width, height, color });
+  }
+  eq(o) {
+    return o.left === this.left && o.top === this.top && o.width === this.width && o.height === this.height && o.color === this.color;
+  }
+  draw() {
+    const el = document.createElement('div');
+    el.className = 'wg-ss-tint';
+    this.update(el);
+    return el;
+  }
+  update(el) {
+    el.style.left = this.left + 'px';
+    el.style.top = this.top + 'px';
+    el.style.width = this.width + 'px';
+    el.style.height = this.height + 'px';
+    el.style.backgroundColor = rgba(this.color, 0.07);
+    el.style.borderColor = rgba(this.color, 0.22);
+    return true;
+  }
+}
+
+const PAD_X = 20;
+const PAD_Y = 10;
+
+function tintMarkers(view, field) {
+  let data;
+  try { data = view.state.field(field).tints; } catch (e) { return []; }
+  if (!data || !data.length) return [];
+  const lineEl = view.contentDOM.querySelector('.cm-line');
+  if (!lineEl) return [];
+  const lineRect = lineEl.getBoundingClientRect();
+  const sRect = view.scrollDOM.getBoundingClientRect();
+  const baseLeft = sRect.left - view.scrollDOM.scrollLeft;
+  const baseTop = sRect.top - view.scrollDOM.scrollTop;
+  const { from: vpFrom, to: vpTo } = view.viewport;
+  const markers = [];
+  for (const t of data) {
+    if (t.to < vpFrom || t.from > vpTo) continue;
+    const head = view.coordsAtPos(t.from, 1);
+    const topY = head ? head.top : view.documentTop + view.lineBlockAt(t.from).top;
+    const bottomY = view.documentTop + view.lineBlockAt(t.lastFrom).bottom;
+    markers.push(new TintMarker(
+      lineRect.left - baseLeft - PAD_X,
+      topY - baseTop - PAD_Y,
+      lineRect.width + PAD_X * 2,
+      bottomY - topY + PAD_Y * 2,
+      t.color,
+    ));
+  }
+  return markers;
 }
 
 function makeField(plugin) {
@@ -324,11 +363,22 @@ function makeField(plugin) {
       }
       return value;
     },
-    provide: (f) => [
-      EditorView.decorations.from(f, (v) => v.widgets),
-      EditorView.decorations.from(f, (v) => v.tints),
-      EditorView.atomicRanges.of((view) => view.state.field(f).widgets),
-    ],
+    provide: (f) => {
+      const exts = [
+        EditorView.decorations.from(f, (v) => v.widgets),
+        EditorView.atomicRanges.of((view) => view.state.field(f).widgets),
+      ];
+      if (layer) {
+        exts.push(layer({
+          above: false,
+          class: 'wg-ss-tint-layer',
+          markers: (view) => tintMarkers(view, f),
+          update: (u) => u.docChanged || u.viewportChanged || u.geometryChanged ||
+            u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshEffect))),
+        }));
+      }
+      return exts;
+    },
   });
 }
 
@@ -508,18 +558,8 @@ class StatusSettingTab extends PluginSettingTab {
         .onChange(async (v) => { p.settings.levels = v; await p.saveSettings(); }));
 
     new Setting(el)
-      .setName('底色')
-      .setDesc('用淡淡的狀態色標出這段的範圍，捲動時一眼看出寫到哪。')
-      .addDropdown((d) => d
-        .addOption('section', '整段（標題到下一個標題前）')
-        .addOption('heading', '只有標題那一行')
-        .addOption('none', '不要底色')
-        .setValue(p.settings.tint)
-        .onChange(async (v) => { p.settings.tint = v; await p.saveSettings(); }));
-
-    new Setting(el)
       .setName('狀態')
-      .setDesc('「點一下會輪到」打開的狀態，會照順序輪流切換；關掉的（例如待補）只能用右鍵選。改名稱不會改到已經標好的文章。')
+      .setDesc('第一個開關：點一下標籤時會輪到它（關掉的像「待補」只能右鍵選）。第二個開關：整段加淡淡的底色。改名稱不會改到已經標好的文章。')
       .setHeading();
 
     p.settings.statuses.forEach((s, i) => {
@@ -530,6 +570,7 @@ class StatusSettingTab extends PluginSettingTab {
         }))
         .addColorPicker((c) => c.setValue(s.color).onChange(async (v) => { s.color = v; await p.saveSettings(); }))
         .addToggle((t) => t.setTooltip('點一下會輪到').setValue(s.cycle).onChange(async (v) => { s.cycle = v; await p.saveSettings(); }))
+        .addToggle((t) => t.setTooltip('整段加底色').setValue(!!s.tint).onChange(async (v) => { s.tint = v; await p.saveSettings(); }))
         .addExtraButton((b) => b.setIcon('arrow-up').setTooltip('往上移').setDisabled(i === 0).onClick(async () => {
           const arr = p.settings.statuses;
           [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
@@ -545,7 +586,7 @@ class StatusSettingTab extends PluginSettingTab {
     });
 
     new Setting(el).addButton((b) => b.setButtonText('新增狀態').onClick(async () => {
-      p.settings.statuses.push({ name: '新狀態', color: '#8b5cf6', cycle: true });
+      p.settings.statuses.push({ name: '新狀態', color: '#8b5cf6', cycle: true, tint: false });
       await p.saveSettings();
       this.display();
     }));
@@ -641,7 +682,11 @@ module.exports = class SectionStatusPlugin extends Plugin {
   async loadSettings() {
     const data = (await this.loadData()) || {};
     this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
-    this.settings.statuses = (data.statuses || DEFAULT_SETTINGS.statuses).map((s) => ({ ...s }));
+    this.settings.statuses = (data.statuses || DEFAULT_SETTINGS.statuses).map((s) => ({
+      ...s,
+      tint: s.tint ?? (s.name === '完成'),
+    }));
+    delete this.settings.tint;
   }
 
   async saveSettings() {

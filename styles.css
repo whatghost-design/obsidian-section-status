@@ -1,23 +1,27 @@
 /* 段落狀態 Section Status — whatghost_design */
 
-/* 標題後面的狀態標籤 */
+/* 標題後面的狀態標籤：固定大小，不跟著標題字級變大 */
 .wg-ss-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: 12px;
-  padding: 3px 13px 3px 10px;
+  height: 22px;
+  margin-left: 14px;
+  padding: 0 11px 0 9px;
+  box-sizing: border-box;
   vertical-align: middle;
+  position: relative;
+  top: -2px;
   font-family: var(--font-interface);
-  font-size: var(--font-ui-small);
-  font-weight: 500;
-  line-height: 1.6;
-  letter-spacing: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.04em;
   border-radius: 100px;
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
-  transition: background 0.12s ease, opacity 0.15s ease;
+  transition: filter 0.12s ease;
 }
 
 .wg-ss-pill:hover {
@@ -25,8 +29,8 @@
 }
 
 .wg-ss-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   flex: none;
   border-radius: 50%;
 }
@@ -119,15 +123,18 @@
 
 .wg-ss-row .wg-ss-pill {
   margin-left: 0;
+  vertical-align: middle;
 }
 
-/* 整段淡淡的底色 */
-.markdown-source-view.mod-cm6 .cm-line.wg-ss-tint-first {
-  border-top-left-radius: 6px;
-  border-top-right-radius: 6px;
+/* 「完成」的整段底色：圓角色塊畫在文字後面，四周留白不貼邊 */
+.wg-ss-tint-layer {
+  pointer-events: none;
 }
 
-.markdown-source-view.mod-cm6 .cm-line.wg-ss-tint-last {
-  border-bottom-left-radius: 6px;
-  border-bottom-right-radius: 6px;
+.wg-ss-tint {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  pointer-events: none;
 }
