@@ -2,7 +2,6 @@
 
 /* 標題後面的狀態標籤 */
 .wg-ss-pill {
-  --wg-ss-c: var(--text-muted);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -14,8 +13,6 @@
   font-weight: 500;
   line-height: 1.6;
   letter-spacing: 0;
-  color: var(--wg-ss-c);
-  background: color-mix(in srgb, var(--wg-ss-c) 13%, transparent);
   border-radius: 100px;
   cursor: pointer;
   user-select: none;
@@ -24,7 +21,7 @@
 }
 
 .wg-ss-pill:hover {
-  background: color-mix(in srgb, var(--wg-ss-c) 22%, transparent);
+  filter: brightness(0.92) saturate(1.2);
 }
 
 .wg-ss-dot {
@@ -32,26 +29,6 @@
   height: 8px;
   flex: none;
   border-radius: 50%;
-  background: var(--wg-ss-c);
-}
-
-/* 還沒設定：滑過標題才出現 */
-.wg-ss-add {
-  color: var(--text-faint);
-  background: transparent;
-  border: 1px dashed var(--background-modifier-border);
-  padding: 2px 12px;
-  opacity: 0;
-}
-
-.cm-line:hover .wg-ss-add,
-.wg-ss-add-visible {
-  opacity: 1;
-}
-
-.wg-ss-add:hover {
-  color: var(--text-muted);
-  background: var(--background-modifier-hover);
 }
 
 /* 選單裡的色點 */
@@ -61,7 +38,6 @@
   height: 7px;
   margin-right: 8px;
   border-radius: 50%;
-  background: var(--wg-ss-c);
   vertical-align: middle;
 }
 
@@ -92,9 +68,7 @@
 }
 
 .wg-ss-seg {
-  --wg-ss-c: var(--background-modifier-border);
   flex-basis: 0;
-  background: var(--wg-ss-c);
 }
 
 .wg-ss-legend {
@@ -148,10 +122,6 @@
 }
 
 /* 整段淡淡的底色 */
-.markdown-source-view.mod-cm6 .cm-line.wg-ss-tint {
-  background-color: color-mix(in srgb, var(--wg-ss-c) 7%, transparent);
-}
-
 .markdown-source-view.mod-cm6 .cm-line.wg-ss-tint-first {
   border-top-left-radius: 6px;
   border-top-right-radius: 6px;

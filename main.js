@@ -113,7 +113,8 @@ function parseText(text, settings) {
 
 /* ---------- 改狀態（直接改文字） ---------- */
 
-function changesForStatus(sec, name) {
+function changesForStatus(sec, name, settings) {
+  if (settings && name === defaultStatus(settings)) name = null;
   if (name === null) {
     if (!sec.marker) return null;
     // 連同前面的換行一起刪掉
@@ -126,6 +127,7 @@ function changesForStatus(sec, name) {
 function nextStatus(settings, current) {
   const flow = settings.statuses.filter((s) => s.cycle);
   if (!flow.length) return null;
+  if (current == null) current = defaultStatus(settings);
   const idx = flow.findIndex((s) => s.name === current);
   if (idx === -1) return flow[0].name; // 沒狀態或「待補」→ 回到第一個
   return flow[(idx + 1) % flow.length].name;
@@ -133,7 +135,32 @@ function nextStatus(settings, current) {
 
 function colorOf(settings, name) {
   const s = settings.statuses.find((x) => x.name === name);
-  return s ? s.color : 'var(--text-muted)';
+  return s && /^#[0-9a-f]{3,8}$/i.test(s.color) ? s.color : '#8b919a';
+}
+
+// #rrggbb → rgba()，直接寫在元素上，不靠 CSS 變數（有些主題會擋）
+function rgba(hex, alpha) {
+  let h = hex.replace('#', '');
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const n = parseInt(h.slice(0, 6), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+// 沒標狀態的段落一律當成第一個狀態（預設「架構」），不寫進檔案
+function defaultStatus(settings) {
+  const flow = settings.statuses.filter((s) => s.cycle);
+  return (flow[0] || settings.statuses[0] || { name: null }).name;
+}
+function effectiveStatus(settings, sec) {
+  return sec.status ?? defaultStatus(settings);
+}
+
+function paintPill(el, color) {
+  el.style.color = color;
+  el.style.backgroundColor = rgba(color, 0.14);
+}
+function paintDot(el, color) {
+  el.style.backgroundColor = color;
 }
 
 function buildMenu(plugin, current, apply) {
@@ -142,13 +169,9 @@ function buildMenu(plugin, current, apply) {
     menu.addItem((item) => {
       item.setTitle(s.name).setChecked(s.name === current).onClick(() => apply(s.name));
       const dot = createSpan({ cls: 'wg-ss-menu-dot' });
-      dot.style.setProperty('--wg-ss-c', s.color);
+      paintDot(dot, colorOf(plugin.settings, s.name));
       item.dom?.querySelector('.menu-item-title')?.prepend(dot);
     });
-  }
-  if (current !== null) {
-    menu.addSeparator();
-    menu.addItem((item) => item.setTitle('移除狀態').setIcon('x').onClick(() => apply(null)));
   }
   return menu;
 }
@@ -172,16 +195,11 @@ class PillWidget extends WidgetType {
 
   toDOM(view) {
     const el = document.createElement('span');
-    el.className = this.status === null ? 'wg-ss-pill wg-ss-add' : 'wg-ss-pill';
-    if (this.status === null) {
-      el.textContent = '＋ 狀態';
-      el.setAttribute('aria-label', '點一下設定這段的狀態');
-    } else {
-      el.style.setProperty('--wg-ss-c', this.color);
-      el.createSpan({ cls: 'wg-ss-dot' });
-      el.createSpan({ text: this.status });
-      el.setAttribute('aria-label', '點一下換下一個狀態，右鍵選擇');
-    }
+    el.className = 'wg-ss-pill';
+    paintPill(el, this.color);
+    paintDot(el.createSpan({ cls: 'wg-ss-dot' }), this.color);
+    el.createSpan({ text: this.status });
+    el.setAttribute('aria-label', '點一下換下一個狀態，右鍵選擇');
 
     const findSection = () => {
       const { sections } = parseDoc(view.state.doc, this.plugin.settings);
@@ -190,7 +208,7 @@ class PillWidget extends WidgetType {
     const apply = (name) => {
       const sec = findSection();
       if (!sec) return;
-      const change = changesForStatus(sec, name);
+      const change = changesForStatus(sec, name, this.plugin.settings);
       if (change) view.dispatch({ changes: change });
     };
 
@@ -201,10 +219,6 @@ class PillWidget extends WidgetType {
     el.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (this.status === null) {
-        buildMenu(this.plugin, null, apply).showAtMouseEvent(e);
-        return;
-      }
       apply(nextStatus(this.plugin.settings, this.status));
     });
     el.addEventListener('contextmenu', (e) => {
@@ -232,18 +246,20 @@ function buildDecorations(state, plugin) {
   const items = [];
 
   for (const sec of sections) {
+    const eff = effectiveStatus(settings, sec);
+    if (eff == null) continue;
     if (sec.marker && sec.marker.adjacent) {
       // 標題＋下一行的狀態行合成一行：狀態行藏起來，標籤接在標題後面
       items.push({
         from: sec.to,
         to: sec.marker.to,
-        deco: Decoration.replace({ widget: new PillWidget(plugin, sec.status, sec.line, colorOf(settings, sec.status)) }),
+        deco: Decoration.replace({ widget: new PillWidget(plugin, eff, sec.line, colorOf(settings, eff)) }),
       });
     } else if (!sec.marker) {
       items.push({
         from: sec.to,
         to: sec.to,
-        deco: Decoration.widget({ widget: new PillWidget(plugin, null, sec.line, null), side: 1 }),
+        deco: Decoration.widget({ widget: new PillWidget(plugin, eff, sec.line, colorOf(settings, eff)), side: 1 }),
       });
     }
   }
@@ -268,8 +284,9 @@ function buildTints(doc, sections, settings) {
   if (settings.tint === 'none') return Decoration.none;
   const ranges = [];
   sections.forEach((sec, idx) => {
-    if (!sec.status) return;
-    const color = colorOf(settings, sec.status);
+    const eff = effectiveStatus(settings, sec);
+    if (eff == null) return;
+    const color = colorOf(settings, eff);
     let endLine = doc.lines;
     if (settings.tint === 'heading') {
       endLine = sec.line;
@@ -288,7 +305,7 @@ function buildTints(doc, sections, settings) {
       let cls = 'wg-ss-tint';
       if (k === 0) cls += ' wg-ss-tint-first';
       if (k === lines.length - 1) cls += ' wg-ss-tint-last';
-      ranges.push(Decoration.line({ class: cls, attributes: { style: `--wg-ss-c: ${color}` } }).range(doc.line(n).from));
+      ranges.push(Decoration.line({ class: cls, attributes: { style: `background-color: ${rgba(color, 0.09)} !important` } }).range(doc.line(n).from));
     });
   });
   return Decoration.set(ranges, true);
@@ -409,7 +426,7 @@ class StatusPanel extends ItemView {
     // 進度條＋各狀態數量
     const counts = new Map();
     for (const s of sections) {
-      const key = s.status ?? '';
+      const key = effectiveStatus(settings, s) ?? '';
       counts.set(key, (counts.get(key) || 0) + 1);
     }
     const order = [...settings.statuses.map((s) => s.name), ''];
@@ -419,7 +436,7 @@ class StatusPanel extends ItemView {
       if (!n) continue;
       const seg = bar.createDiv({ cls: 'wg-ss-seg' });
       seg.style.flexGrow = String(n);
-      seg.style.setProperty('--wg-ss-c', name ? colorOf(settings, name) : 'var(--background-modifier-border)');
+      seg.style.backgroundColor = name ? colorOf(settings, name) : 'var(--background-modifier-border)';
     }
     const legend = el.createDiv({ cls: 'wg-ss-legend' });
     for (const name of order) {
@@ -427,7 +444,7 @@ class StatusPanel extends ItemView {
       if (!n) continue;
       const item = legend.createDiv({ cls: 'wg-ss-legend-item' });
       const dot = item.createSpan({ cls: 'wg-ss-dot' });
-      dot.style.setProperty('--wg-ss-c', name ? colorOf(settings, name) : 'var(--text-faint)');
+      if (name) paintDot(dot, colorOf(settings, name));
       item.createSpan({ text: `${name || '未設定'} ${n}` });
     }
 
@@ -444,28 +461,25 @@ class StatusPanel extends ItemView {
         this.app.workspace.setActiveLeaf(view.leaf, { focus: true });
       });
 
-      const pill = row.createSpan({ cls: sec.status ? 'wg-ss-pill' : 'wg-ss-pill wg-ss-add wg-ss-add-visible' });
-      if (sec.status) {
-        pill.style.setProperty('--wg-ss-c', colorOf(settings, sec.status));
-        pill.createSpan({ cls: 'wg-ss-dot' });
-        pill.createSpan({ text: sec.status });
-      } else {
-        pill.setText('＋');
-      }
+      const eff = effectiveStatus(settings, sec);
+      const pill = row.createSpan({ cls: 'wg-ss-pill' });
+      const c = colorOf(settings, eff);
+      paintPill(pill, c);
+      paintDot(pill.createSpan({ cls: 'wg-ss-dot' }), c);
+      pill.createSpan({ text: eff ?? '' });
       const apply = (name) => {
         const fresh = parseText(editor.getValue(), settings).sections.find((s) => s.line === sec.line);
         if (!fresh) return;
-        const change = changesForStatus(fresh, name);
+        const change = changesForStatus(fresh, name, settings);
         if (!change) return;
         editor.replaceRange(change.insert, editor.offsetToPos(change.from), editor.offsetToPos(change.to));
       };
       pill.addEventListener('click', (e) => {
-        if (!sec.status) buildMenu(this.plugin, null, apply).showAtMouseEvent(e);
-        else apply(nextStatus(settings, sec.status));
+        apply(nextStatus(settings, eff));
       });
       pill.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        buildMenu(this.plugin, sec.status, apply).showAtMouseEvent(e);
+        buildMenu(this.plugin, eff, apply).showAtMouseEvent(e);
       });
     }
   }
@@ -598,7 +612,7 @@ module.exports = class SectionStatusPlugin extends Plugin {
     let sec = null;
     for (const s of sections) if (s.line <= cursorLine) sec = s;
     if (!sec) return new Notice('游標上方沒有標題');
-    const change = changesForStatus(sec, pick(sec.status));
+    const change = changesForStatus(sec, pick(effectiveStatus(this.settings, sec)), this.settings);
     if (change) editor.replaceRange(change.insert, editor.offsetToPos(change.from), editor.offsetToPos(change.to));
   }
 
