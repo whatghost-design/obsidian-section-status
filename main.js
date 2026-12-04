@@ -1,0 +1,592 @@
+/* 段落狀態 Section Status — made by whatghost_design (https://whatghostdesign.com/) */
+'use strict';
+
+const {
+  Plugin, PluginSettingTab, Setting, ItemView, MarkdownView, Menu, Notice,
+  editorLivePreviewField, debounce,
+} = require('obsidian');
+const { EditorView, Decoration, WidgetType } = require('@codemirror/view');
+const { StateField, StateEffect, RangeSetBuilder, EditorState } = require('@codemirror/state');
+
+const VIEW_TYPE = 'wg-section-status-panel';
+
+const DEFAULT_SETTINGS = {
+  levels: 'h2', // h2 | h2h3 | all
+  statuses: [
+    { name: '架構', color: '#8b919a', cycle: true },
+    { name: '白話', color: '#d4a017', cycle: true },
+    { name: '潤過', color: '#3b82f6', cycle: true },
+    { name: '完成', color: '#22a06b', cycle: true },
+    { name: '待補', color: '#e5484d', cycle: false },
+  ],
+};
+
+// 狀態寫在標題下一行：%%狀態：白話%%（Obsidian 註解，閱讀模式看不到）
+const MARKER_RE = /^[ \t]*%%[ \t]*狀態[:：][ \t]*(.*?)[ \t]*%%[ \t]*$/;
+const HEADING_RE = /^(#{1,6})[ \t]+(.*)$/;
+const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
+
+const markerText = (name) => `%%狀態：${name}%%`;
+
+/* ---------- 解析：找出每個標題和它的狀態 ---------- */
+
+// lines: 取第 i 行文字（1 起算）的函式；count: 總行數
+function parseSections(getLine, count, maxLevel) {
+  const sections = [];
+  const strays = []; // 不在標題正下方的狀態行
+  let fence = null;
+  let i = 1;
+
+  // 跳過 frontmatter
+  if (count >= 1 && getLine(1).text.trim() === '---') {
+    for (let j = 2; j <= count; j++) {
+      if (getLine(j).text.trim() === '---') { i = j + 1; break; }
+    }
+  }
+
+  for (; i <= count; i++) {
+    const line = getLine(i);
+    const f = line.text.match(FENCE_RE);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (f) { fence = f[1]; continue; }
+
+    const h = line.text.match(HEADING_RE);
+    if (h && h[1].length <= maxLevel && h[1].length >= 2) {
+      const sec = {
+        level: h[1].length,
+        title: h[2].replace(/[ \t]+#+[ \t]*$/, '').trim(),
+        line: i,
+        from: line.from,
+        to: line.to,
+        status: null,
+        marker: null, // { line, from, to, adjacent }
+      };
+      if (i + 1 <= count) {
+        const next = getLine(i + 1);
+        const m = next.text.match(MARKER_RE);
+        if (m) {
+          sec.status = m[1];
+          sec.marker = { line: i + 1, from: next.from, to: next.to, adjacent: true };
+          i++;
+        }
+      }
+      sections.push(sec);
+      continue;
+    }
+
+    const m = line.text.match(MARKER_RE);
+    if (m) {
+      const owner = sections[sections.length - 1] || null;
+      const stray = { line: i, from: line.from, to: line.to, status: m[1], owner };
+      if (owner && !owner.marker) {
+        owner.status = m[1];
+        owner.marker = { line: i, from: line.from, to: line.to, adjacent: false };
+      }
+      strays.push(stray);
+    }
+  }
+  return { sections, strays };
+}
+
+function maxLevelOf(settings) {
+  return settings.levels === 'all' ? 6 : settings.levels === 'h2h3' ? 3 : 2;
+}
+
+function parseDoc(doc, settings) {
+  return parseSections((n) => doc.line(n), doc.lines, maxLevelOf(settings));
+}
+
+function parseText(text, settings) {
+  const raw = text.split('\n');
+  const lines = [];
+  let pos = 0;
+  for (const t of raw) {
+    lines.push({ text: t, from: pos, to: pos + t.length });
+    pos += t.length + 1;
+  }
+  return parseSections((n) => lines[n - 1], lines.length, maxLevelOf(settings));
+}
+
+/* ---------- 改狀態（直接改文字） ---------- */
+
+function changesForStatus(sec, name) {
+  if (name === null) {
+    if (!sec.marker) return null;
+    // 連同前面的換行一起刪掉
+    return { from: sec.marker.from - 1, to: sec.marker.to, insert: '' };
+  }
+  if (sec.marker) return { from: sec.marker.from, to: sec.marker.to, insert: markerText(name) };
+  return { from: sec.to, to: sec.to, insert: '\n' + markerText(name) };
+}
+
+function nextStatus(settings, current) {
+  const flow = settings.statuses.filter((s) => s.cycle);
+  if (!flow.length) return null;
+  const idx = flow.findIndex((s) => s.name === current);
+  if (idx === -1) return flow[0].name; // 沒狀態或「待補」→ 回到第一個
+  return flow[(idx + 1) % flow.length].name;
+}
+
+function colorOf(settings, name) {
+  const s = settings.statuses.find((x) => x.name === name);
+  return s ? s.color : 'var(--text-muted)';
+}
+
+function buildMenu(plugin, current, apply) {
+  const menu = new Menu();
+  for (const s of plugin.settings.statuses) {
+    menu.addItem((item) => {
+      item.setTitle(s.name).setChecked(s.name === current).onClick(() => apply(s.name));
+      const dot = createSpan({ cls: 'wg-ss-menu-dot' });
+      dot.style.setProperty('--wg-ss-c', s.color);
+      item.dom?.querySelector('.menu-item-title')?.prepend(dot);
+    });
+  }
+  if (current !== null) {
+    menu.addSeparator();
+    menu.addItem((item) => item.setTitle('移除狀態').setIcon('x').onClick(() => apply(null)));
+  }
+  return menu;
+}
+
+/* ---------- 編輯器裡的標籤 ---------- */
+
+const refreshEffect = StateEffect.define();
+
+class PillWidget extends WidgetType {
+  constructor(plugin, status, headingLine, color) {
+    super();
+    this.plugin = plugin;
+    this.status = status; // null = 還沒設定（滑過標題才出現的「＋ 狀態」）
+    this.headingLine = headingLine;
+    this.color = color;
+  }
+
+  eq(other) {
+    return other.status === this.status && other.headingLine === this.headingLine && other.color === this.color;
+  }
+
+  toDOM(view) {
+    const el = document.createElement('span');
+    el.className = this.status === null ? 'wg-ss-pill wg-ss-add' : 'wg-ss-pill';
+    if (this.status === null) {
+      el.textContent = '＋ 狀態';
+      el.setAttribute('aria-label', '點一下設定這段的狀態');
+    } else {
+      el.style.setProperty('--wg-ss-c', this.color);
+      el.createSpan({ cls: 'wg-ss-dot' });
+      el.createSpan({ text: this.status });
+      el.setAttribute('aria-label', '點一下換下一個狀態，右鍵選擇');
+    }
+
+    const findSection = () => {
+      const { sections } = parseDoc(view.state.doc, this.plugin.settings);
+      return sections.find((s) => s.line === this.headingLine) || null;
+    };
+    const apply = (name) => {
+      const sec = findSection();
+      if (!sec) return;
+      const change = changesForStatus(sec, name);
+      if (change) view.dispatch({ changes: change });
+    };
+
+    el.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.status === null) {
+        buildMenu(this.plugin, null, apply).showAtMouseEvent(e);
+        return;
+      }
+      apply(nextStatus(this.plugin.settings, this.status));
+    });
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      buildMenu(this.plugin, this.status, apply).showAtMouseEvent(e);
+    });
+    return el;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+function buildDecorations(state, plugin) {
+  let live = true;
+  try {
+    live = state.field(editorLivePreviewField);
+  } catch (e) { /* 不是 Obsidian 筆記編輯器 */ }
+  if (!live) return Decoration.none;
+
+  const settings = plugin.settings;
+  const { sections, strays } = parseDoc(state.doc, settings);
+  const items = [];
+
+  for (const sec of sections) {
+    if (sec.marker && sec.marker.adjacent) {
+      // 標題＋下一行的狀態行合成一行：狀態行藏起來，標籤接在標題後面
+      items.push({
+        from: sec.to,
+        to: sec.marker.to,
+        deco: Decoration.replace({ widget: new PillWidget(plugin, sec.status, sec.line, colorOf(settings, sec.status)) }),
+      });
+    } else if (!sec.marker) {
+      items.push({
+        from: sec.to,
+        to: sec.to,
+        deco: Decoration.widget({ widget: new PillWidget(plugin, null, sec.line, null), side: 1 }),
+      });
+    }
+  }
+  // 不在標題正下方的狀態行：原地顯示成標籤
+  for (const st of strays) {
+    if (!st.owner) continue;
+    items.push({
+      from: st.from,
+      to: st.to,
+      deco: Decoration.replace({ widget: new PillWidget(plugin, st.status, st.owner.line, colorOf(settings, st.status)) }),
+    });
+  }
+
+  items.sort((a, b) => a.from - b.from || a.to - b.to);
+  const builder = new RangeSetBuilder();
+  for (const it of items) builder.add(it.from, it.to, it.deco);
+  return builder.finish();
+}
+
+function makeField(plugin) {
+  return StateField.define({
+    create: (state) => buildDecorations(state, plugin),
+    update(value, tr) {
+      let livePreviewChanged = false;
+      try {
+        livePreviewChanged = tr.startState.field(editorLivePreviewField) !== tr.state.field(editorLivePreviewField);
+      } catch (e) { /* ignore */ }
+      if (tr.docChanged || livePreviewChanged || tr.effects.some((e) => e.is(refreshEffect))) {
+        return buildDecorations(tr.state, plugin);
+      }
+      return value;
+    },
+    provide: (f) => [EditorView.decorations.from(f), EditorView.atomicRanges.of((view) => view.state.field(f))],
+  });
+}
+
+// 標題和狀態行在畫面上合成一行，游標停在標題結尾時：
+// 打字 → 打進標題；Enter → 換到狀態行下面；Backspace → 刪標題最後一個字
+function makeEditGuard(plugin) {
+  return EditorState.transactionFilter.of((tr) => {
+    if (!tr.docChanged || tr.startState.selection.ranges.length !== 1) return tr;
+    const isInput = tr.isUserEvent('input');
+    const isDelete = tr.isUserEvent('delete');
+    if (!isInput && !isDelete) return tr;
+
+    let live = true;
+    try { live = tr.startState.field(editorLivePreviewField); } catch (e) { /* ignore */ }
+    if (!live) return tr;
+
+    const changes = [];
+    tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => changes.push({ fromA, toA, text: inserted.toString() }));
+    if (changes.length !== 1) return tr;
+    const c = changes[0];
+
+    const { sections } = parseDoc(tr.startState.doc, plugin.settings);
+    const sec = sections.find((s) => s.marker && s.marker.adjacent &&
+      c.fromA <= s.marker.to && c.toA >= s.to && (c.fromA >= s.to || c.toA > s.to));
+    if (!sec) return tr;
+    const userEvent = isInput ? 'input' : 'delete';
+
+    if (isInput && c.fromA === c.toA) {
+      if (c.text.startsWith('\n')) {
+        if (c.fromA === sec.marker.to) return tr;
+        return { changes: { from: sec.marker.to, insert: c.text }, selection: { anchor: sec.marker.to + c.text.length }, userEvent };
+      }
+      if (c.fromA === sec.to) return tr;
+      return { changes: { from: sec.to, insert: c.text }, selection: { anchor: sec.to + c.text.length }, userEvent };
+    }
+
+    if (isDelete && !c.text) {
+      // 往回刪碰到狀態標籤 → 改刪標題最後一個字
+      if (tr.isUserEvent('delete.backward') && c.fromA >= sec.to - 1 && c.toA >= sec.to) {
+        const headingTextStart = sec.from + (tr.startState.doc.line(sec.line).text.match(/^#{1,6}[ \t]+/) || [''])[0].length;
+        if (sec.to <= headingTextStart) return [];
+        return { changes: { from: sec.to - 1, to: sec.to }, selection: { anchor: sec.to - 1 }, userEvent };
+      }
+      // 其他刪除只要沒把整個標題一起刪，就不要動到狀態行
+      if (c.fromA >= sec.to && c.toA <= sec.marker.to) return [];
+    }
+    return tr;
+  });
+}
+
+/* ---------- 側邊欄：整篇進度 ---------- */
+
+class StatusPanel extends ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.lastView = null;
+  }
+
+  getViewType() { return VIEW_TYPE; }
+  getDisplayText() { return '段落狀態'; }
+  getIcon() { return 'list-checks'; }
+
+  async onOpen() {
+    this.contentEl.addClass('wg-ss-panel');
+    this.render();
+  }
+
+  currentView() {
+    const v = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (v) this.lastView = v;
+    if (this.lastView && !this.lastView.file) this.lastView = null;
+    return this.lastView;
+  }
+
+  render() {
+    const el = this.contentEl;
+    el.empty();
+    const view = this.currentView();
+    if (!view) {
+      el.createDiv({ cls: 'wg-ss-empty', text: '打開一篇筆記就會顯示每段的狀態。' });
+      return;
+    }
+    const settings = this.plugin.settings;
+    const editor = view.editor;
+    const { sections } = parseText(editor.getValue(), settings);
+
+    el.createDiv({ cls: 'wg-ss-file', text: view.file.basename });
+
+    if (!sections.length) {
+      el.createDiv({ cls: 'wg-ss-empty', text: '這篇還沒有 H2 標題。' });
+      return;
+    }
+
+    // 進度條＋各狀態數量
+    const counts = new Map();
+    for (const s of sections) {
+      const key = s.status ?? '';
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const order = [...settings.statuses.map((s) => s.name), ''];
+    const bar = el.createDiv({ cls: 'wg-ss-bar' });
+    for (const name of order) {
+      const n = counts.get(name);
+      if (!n) continue;
+      const seg = bar.createDiv({ cls: 'wg-ss-seg' });
+      seg.style.flexGrow = String(n);
+      seg.style.setProperty('--wg-ss-c', name ? colorOf(settings, name) : 'var(--background-modifier-border)');
+    }
+    const legend = el.createDiv({ cls: 'wg-ss-legend' });
+    for (const name of order) {
+      const n = counts.get(name);
+      if (!n) continue;
+      const item = legend.createDiv({ cls: 'wg-ss-legend-item' });
+      const dot = item.createSpan({ cls: 'wg-ss-dot' });
+      dot.style.setProperty('--wg-ss-c', name ? colorOf(settings, name) : 'var(--text-faint)');
+      item.createSpan({ text: `${name || '未設定'} ${n}` });
+    }
+
+    // 每段一列
+    const list = el.createDiv({ cls: 'wg-ss-list' });
+    for (const sec of sections) {
+      const row = list.createDiv({ cls: 'wg-ss-row' });
+      if (sec.level > 2) row.style.paddingLeft = `${(sec.level - 2) * 14 + 8}px`;
+      const title = row.createDiv({ cls: 'wg-ss-title', text: sec.title || '（無標題）' });
+      title.addEventListener('click', () => {
+        const pos = { line: sec.line - 1, ch: 0 };
+        editor.setCursor(pos);
+        editor.scrollIntoView({ from: pos, to: pos }, true);
+        this.app.workspace.setActiveLeaf(view.leaf, { focus: true });
+      });
+
+      const pill = row.createSpan({ cls: sec.status ? 'wg-ss-pill' : 'wg-ss-pill wg-ss-add wg-ss-add-visible' });
+      if (sec.status) {
+        pill.style.setProperty('--wg-ss-c', colorOf(settings, sec.status));
+        pill.createSpan({ cls: 'wg-ss-dot' });
+        pill.createSpan({ text: sec.status });
+      } else {
+        pill.setText('＋');
+      }
+      const apply = (name) => {
+        const fresh = parseText(editor.getValue(), settings).sections.find((s) => s.line === sec.line);
+        if (!fresh) return;
+        const change = changesForStatus(fresh, name);
+        if (!change) return;
+        editor.replaceRange(change.insert, editor.offsetToPos(change.from), editor.offsetToPos(change.to));
+      };
+      pill.addEventListener('click', (e) => {
+        if (!sec.status) buildMenu(this.plugin, null, apply).showAtMouseEvent(e);
+        else apply(nextStatus(settings, sec.status));
+      });
+      pill.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        buildMenu(this.plugin, sec.status, apply).showAtMouseEvent(e);
+      });
+    }
+  }
+}
+
+/* ---------- 設定頁 ---------- */
+
+class StatusSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display() {
+    const el = this.containerEl;
+    el.empty();
+    const p = this.plugin;
+
+    new Setting(el)
+      .setName('哪些標題要有狀態')
+      .addDropdown((d) => d
+        .addOption('h2', '只有 H2')
+        .addOption('h2h3', 'H2 和 H3')
+        .addOption('all', '所有標題（H2–H6）')
+        .setValue(p.settings.levels)
+        .onChange(async (v) => { p.settings.levels = v; await p.saveSettings(); }));
+
+    new Setting(el)
+      .setName('狀態')
+      .setDesc('「點一下會輪到」打開的狀態，會照順序輪流切換；關掉的（例如待補）只能用右鍵選。改名稱不會改到已經標好的文章。')
+      .setHeading();
+
+    p.settings.statuses.forEach((s, i) => {
+      const row = new Setting(el)
+        .addText((t) => t.setValue(s.name).onChange(async (v) => {
+          s.name = v.trim() || s.name;
+          await p.saveSettings();
+        }))
+        .addColorPicker((c) => c.setValue(s.color).onChange(async (v) => { s.color = v; await p.saveSettings(); }))
+        .addToggle((t) => t.setTooltip('點一下會輪到').setValue(s.cycle).onChange(async (v) => { s.cycle = v; await p.saveSettings(); }))
+        .addExtraButton((b) => b.setIcon('arrow-up').setTooltip('往上移').setDisabled(i === 0).onClick(async () => {
+          const arr = p.settings.statuses;
+          [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
+          await p.saveSettings();
+          this.display();
+        }))
+        .addExtraButton((b) => b.setIcon('trash').setTooltip('刪除').onClick(async () => {
+          p.settings.statuses.splice(i, 1);
+          await p.saveSettings();
+          this.display();
+        }));
+      row.setName(`${i + 1}.`);
+    });
+
+    new Setting(el).addButton((b) => b.setButtonText('新增狀態').onClick(async () => {
+      p.settings.statuses.push({ name: '新狀態', color: '#8b5cf6', cycle: true });
+      await p.saveSettings();
+      this.display();
+    }));
+  }
+}
+
+/* ---------- 外掛本體 ---------- */
+
+module.exports = class SectionStatusPlugin extends Plugin {
+  async onload() {
+    await this.loadSettings();
+
+    this.registerEditorExtension([makeField(this), makeEditGuard(this)]);
+    this.registerView(VIEW_TYPE, (leaf) => new StatusPanel(leaf, this));
+    this.addSettingTab(new StatusSettingTab(this.app, this));
+
+    this.addRibbonIcon('list-checks', '段落狀態', () => this.openPanel());
+
+    this.addCommand({
+      id: 'open-panel',
+      name: '開啟段落狀態面板',
+      callback: () => this.openPanel(),
+    });
+
+    this.addCommand({
+      id: 'cycle-current',
+      name: '游標所在段落：換下一個狀態',
+      editorCallback: (editor) => this.changeAtCursor(editor, (cur) => nextStatus(this.settings, cur)),
+    });
+
+    for (const s of this.settings.statuses) {
+      // 只在載入時建立；改名後重開 Obsidian 才會更新指令名稱
+      this.addCommand({
+        id: `set-${encodeURIComponent(s.name)}`,
+        name: `游標所在段落：設為「${s.name}」`,
+        editorCallback: (editor) => this.changeAtCursor(editor, () => s.name),
+      });
+    }
+
+    this.addCommand({
+      id: 'remove-all',
+      name: '移除這篇所有段落狀態',
+      editorCallback: (editor) => {
+        const { sections } = parseText(editor.getValue(), this.settings);
+        const changes = sections.map((s) => changesForStatus(s, null)).filter(Boolean)
+          .sort((a, b) => b.from - a.from);
+        if (!changes.length) return new Notice('這篇沒有段落狀態');
+        for (const c of changes) editor.replaceRange('', editor.offsetToPos(c.from), editor.offsetToPos(c.to));
+        new Notice(`已移除 ${changes.length} 個段落狀態`);
+      },
+    });
+
+    const refreshPanel = debounce(() => this.refreshPanels(), 300, true);
+    this.registerEvent(this.app.workspace.on('editor-change', refreshPanel));
+    this.registerEvent(this.app.workspace.on('active-leaf-change', refreshPanel));
+    this.registerEvent(this.app.workspace.on('file-open', refreshPanel));
+  }
+
+  onunload() {}
+
+  changeAtCursor(editor, pick) {
+    const { sections } = parseText(editor.getValue(), this.settings);
+    const cursorLine = editor.getCursor().line + 1;
+    let sec = null;
+    for (const s of sections) if (s.line <= cursorLine) sec = s;
+    if (!sec) return new Notice('游標上方沒有標題');
+    const change = changesForStatus(sec, pick(sec.status));
+    if (change) editor.replaceRange(change.insert, editor.offsetToPos(change.from), editor.offsetToPos(change.to));
+  }
+
+  async openPanel() {
+    let leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
+    if (!leaf) {
+      leaf = this.app.workspace.getRightLeaf(false);
+      await leaf.setViewState({ type: VIEW_TYPE, active: true });
+    }
+    this.app.workspace.revealLeaf(leaf);
+  }
+
+  refreshPanels() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      if (leaf.view instanceof StatusPanel) leaf.view.render();
+    }
+  }
+
+  refreshEditors() {
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const cm = leaf.view instanceof MarkdownView && leaf.view.editor && leaf.view.editor.cm;
+      if (cm && cm.dispatch) cm.dispatch({ effects: refreshEffect.of(null) });
+    });
+  }
+
+  async loadSettings() {
+    const data = (await this.loadData()) || {};
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+    this.settings.statuses = (data.statuses || DEFAULT_SETTINGS.statuses).map((s) => ({ ...s }));
+  }
+
+  async saveSettings() {
+    await this.saveData(this.settings);
+    this.refreshEditors();
+    this.refreshPanels();
+  }
+};

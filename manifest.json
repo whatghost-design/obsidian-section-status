@@ -1,0 +1,10 @@
+{
+  "id": "wg-section-status",
+  "name": "段落狀態 Section Status",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "在每個標題後面標示寫作狀態（架構、白話、潤過、完成、待補），點一下切換，側邊欄看整篇進度。",
+  "author": "whatghost_design",
+  "authorUrl": "https://whatghostdesign.com/",
+  "isDesktopOnly": false
+}

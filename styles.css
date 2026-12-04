@@ -1,0 +1,149 @@
+/* 段落狀態 Section Status — whatghost_design */
+
+/* 標題後面的狀態標籤 */
+.wg-ss-pill {
+  --wg-ss-c: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  padding: 1px 9px 1px 7px;
+  vertical-align: middle;
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-smaller);
+  font-weight: 500;
+  line-height: 1.6;
+  letter-spacing: 0;
+  color: var(--wg-ss-c);
+  background: color-mix(in srgb, var(--wg-ss-c) 13%, transparent);
+  border-radius: 100px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background 0.12s ease, opacity 0.15s ease;
+}
+
+.wg-ss-pill:hover {
+  background: color-mix(in srgb, var(--wg-ss-c) 22%, transparent);
+}
+
+.wg-ss-dot {
+  --wg-ss-c: var(--text-muted);
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--wg-ss-c);
+}
+
+/* 還沒設定：滑過標題才出現 */
+.wg-ss-add {
+  color: var(--text-faint);
+  background: transparent;
+  border: 1px dashed var(--background-modifier-border);
+  padding: 0 8px;
+  opacity: 0;
+}
+
+.cm-line:hover .wg-ss-add,
+.wg-ss-add-visible {
+  opacity: 1;
+}
+
+.wg-ss-add:hover {
+  color: var(--text-muted);
+  background: var(--background-modifier-hover);
+}
+
+/* 選單裡的色點 */
+.wg-ss-menu-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--wg-ss-c);
+  vertical-align: middle;
+}
+
+/* 側邊欄 */
+.wg-ss-panel {
+  padding: 14px 12px;
+}
+
+.wg-ss-file {
+  margin-bottom: 12px;
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.wg-ss-empty {
+  font-size: var(--font-ui-small);
+  color: var(--text-faint);
+}
+
+.wg-ss-bar {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  margin-bottom: 8px;
+  border-radius: 100px;
+  overflow: hidden;
+}
+
+.wg-ss-seg {
+  --wg-ss-c: var(--background-modifier-border);
+  flex-basis: 0;
+  background: var(--wg-ss-c);
+}
+
+.wg-ss-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 14px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wg-ss-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wg-ss-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wg-ss-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+}
+
+.wg-ss-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.wg-ss-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+  cursor: pointer;
+}
+
+.wg-ss-row .wg-ss-pill {
+  margin-left: 0;
+}
