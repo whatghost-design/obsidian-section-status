@@ -13,7 +13,7 @@ const VIEW_TYPE = 'wg-section-status-panel';
 const DEFAULT_SETTINGS = {
   levels: 'h2', // h2 | h2h3 | all
   showCard: true, // 右下角總覽卡
-  cardCollapsed: false,
+  cardExpanded: false, // 平常只顯示精簡列
   cardSkip: '快速摘要', // 總覽不算進度的標題（逗號分隔）
   statuses: [
     { name: '架構', color: '#8b919a', cycle: true, tint: false },
@@ -537,55 +537,53 @@ class StatusPanel extends ItemView {
   }
 }
 
-/* ---------- 右下角總覽卡：整篇在哪個階段、下一步做什麼 ---------- */
+/* ---------- 右下角總覽卡 ----------
+ * 參考 Apple 即時動態：平常一條精簡版，點開才展開；每個階段只回答那個階段的問題。
+ * 參考 Linear 狀態圖示：階段用形狀（虛線圈 → ¼ → ½ → ¾ → 打勾）區分，不只靠顏色。
+ */
 
-// 每個狀態「下一步要做的事」；自訂的狀態名稱沒對到就用通用說法
-const NEXT_ACTION = { '架構': '寫成白話', '白話': '潤稿', '潤過': '最後確認', '待補': '補資料' };
 const MARK_RE = /<mark\b/gi;
+const STAGE_VERB = { '白話': '寫白話', '潤過': '潤稿', '完成': '最後確認' };
 
-// 整篇摘要。規則照她的寫法：全篇先寫到白話再一起潤 → 永遠先推進「最落後的那一批」
 function summarize(text, settings, frontmatter) {
   const skip = (settings.cardSkip || '').split(/[,，、]/).map((t) => t.trim()).filter(Boolean);
   const sections = parseText(text, settings).sections.filter((s) => !skip.includes(s.title));
   if (!sections.length) return null;
 
   const flow = settings.statuses.filter((s) => s.cycle).map((s) => s.name);
-  const last = flow[flow.length - 1];
   const effs = sections.map((s) => effectiveStatus(settings, s));
+  const idxs = effs.map((e) => flow.indexOf(e)); // 待補 = -1
+  const inFlow = idxs.filter((i) => i !== -1);
+  const lowest = inFlow.length ? Math.min(...inFlow) : flow.length - 1;
 
-  let stageIdx = Infinity;
-  effs.forEach((e) => { const i = flow.indexOf(e); if (i !== -1 && i < stageIdx) stageIdx = i; });
-  const stage = stageIdx === Infinity ? last : flow[stageIdx];
-
-  const blocked = sections.filter((s, i) => !flow.includes(effs[i])); // 待補（不在輪替裡的狀態）
+  const blocked = sections.filter((s, i) => idxs[i] === -1);
   const marks = [];
   MARK_RE.lastIndex = 0;
   let m;
   while ((m = MARK_RE.exec(text))) marks.push(m.index);
 
-  let next;
-  if (blocked.length) {
-    const eff = effectiveStatus(settings, blocked[0]);
-    next = { verb: NEXT_ACTION[eff] || `處理「${eff}」`, target: blocked[0], rest: blocked.length - 1, unit: '段' };
-  } else if (stage !== last) {
-    const todo = sections.filter((s, i) => effs[i] === stage);
-    next = { verb: NEXT_ACTION[stage] || `推進到「${flow[stageIdx + 1]}」`, target: todo[0], rest: todo.length - 1, unit: '段' };
-  } else if (marks.length) {
-    next = { verb: '處理紅標', offset: marks[0], rest: marks.length - 1, unit: '個' };
-  } else if (frontmatter && 'google_doc' in frontmatter && !frontmatter.google_doc) {
-    next = { verb: '上傳 Google 文件', rest: 0 };
-  } else {
-    next = { verb: '可以交稿了', rest: 0, done: true };
+  const base = { sections, effs, flow, blocked, marks, total: sections.length };
+
+  // 全部完成 → 收尾檢查
+  if (lowest >= flow.length - 1 && !blocked.length) {
+    const checks = [{ label: '段落全部完成', ok: true }];
+    checks.push({ label: marks.length ? `紅標清空（剩 ${marks.length}）` : '紅標清空', ok: !marks.length, offset: marks[0] });
+    if (frontmatter && 'google_doc' in frontmatter) checks.push({ label: '上傳 Google 文件', ok: !!frontmatter.google_doc });
+    const ready = checks.every((c) => c.ok);
+    return { ...base, kind: ready ? 'ready' : 'wrap', checks };
   }
 
+  // 目標＝把最落後那批推到下一個狀態
+  const targetIdx = Math.min(lowest + 1, flow.length - 1);
+  const reached = idxs.filter((i) => i >= targetIdx).length;
+  if (targetIdx === 1 && reached === 0) return { ...base, kind: 'outline', targetIdx: 0 };
   return {
-    sections,
-    effs,
-    stage,
-    done: effs.filter((e) => e === last).length,
-    blockedCount: blocked.length,
-    markCount: marks.length,
-    next,
+    ...base,
+    kind: 'work',
+    targetIdx,
+    target: flow[targetIdx],
+    reached,
+    todo: sections.filter((s, i) => idxs[i] !== -1 && idxs[i] < targetIdx),
   };
 }
 
@@ -600,6 +598,61 @@ function jumpTo(app, view, line0) {
   app.workspace.setActiveLeaf(view.leaf, { focus: true });
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs, parent) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+// 階段圖示：fraction 0 = 虛線圈、0~1 = 扇形、'check' = 實心圈打勾、'alert' = 驚嘆號
+function stageIcon(parent, kind, color) {
+  const svg = svgEl('svg', { viewBox: '0 0 16 16', width: 14, height: 14, class: 'wg-ss-icon' });
+  parent.appendChild(svg);
+  if (kind === 'check' || kind === 'alert') {
+    svgEl('circle', { cx: 8, cy: 8, r: 7, fill: color }, svg);
+    if (kind === 'check') svgEl('path', { d: 'M4.8 8.3l2.1 2.1 4.3-4.6', fill: 'none', stroke: '#fff', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg);
+    else {
+      svgEl('rect', { x: 7.1, y: 3.8, width: 1.8, height: 5.2, rx: 0.9, fill: '#fff' }, svg);
+      svgEl('circle', { cx: 8, cy: 11.4, r: 1.05, fill: '#fff' }, svg);
+    }
+    return svg;
+  }
+  const f = kind;
+  svgEl('circle', { cx: 8, cy: 8, r: 6.5, fill: 'none', stroke: color, 'stroke-width': 1.5, 'stroke-dasharray': f === 0 ? '2.2 2' : 'none' }, svg);
+  if (f > 0) {
+    const a = f * 2 * Math.PI;
+    const r = 4;
+    const x = 8 + r * Math.sin(a);
+    const y = 8 - r * Math.cos(a);
+    const d = f >= 1 ? `M8 4a4 4 0 1 1 0 8a4 4 0 1 1 0-8z` : `M8 8V4A4 4 0 ${f > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}z`;
+    svgEl('path', { d, fill: color }, svg);
+  }
+  return svg;
+}
+
+function cursorSection(view, sections) {
+  if (!view.editor || (view.getMode && view.getMode() === 'preview')) return null;
+  const line = view.editor.getCursor().line + 1;
+  let cur = null;
+  for (const s of sections) if (s.line <= line) cur = s;
+  return cur;
+}
+
+function linkRow(parent, plugin, view, text, line0, cls) {
+  const row = parent.createDiv({ cls: 'wg-ss-card-row is-link' + (cls ? ' ' + cls : '') });
+  row.createSpan({ cls: 'wg-ss-card-row-text', text });
+  row.createSpan({ cls: 'wg-ss-card-chev', text: '›' });
+  row.addEventListener('click', (e) => { e.stopPropagation(); jumpTo(plugin.app, view, line0); });
+  return row;
+}
+
+function sectionList(parent, plugin, view, secs, max) {
+  secs.slice(0, max).forEach((s) => linkRow(parent, plugin, view, s.title || '（無標題）', s.line - 1));
+  if (secs.length > max) parent.createDiv({ cls: 'wg-ss-card-more', text: `還有 ${secs.length - max} 段` });
+}
+
 function renderCard(plugin, view) {
   const host = view.containerEl;
   let card = host.querySelector(':scope > .wg-ss-card');
@@ -608,74 +661,111 @@ function renderCard(plugin, view) {
     ? summarize(view.getViewData(), settings, plugin.app.metadataCache.getFileCache(view.file)?.frontmatter)
     : null;
 
-  if (!sum) {
-    card?.remove();
-    return;
-  }
+  if (!sum) { card?.remove(); return; }
   if (!card) {
     host.addClass('wg-ss-card-host');
     card = host.createDiv({ cls: 'wg-ss-card' });
   }
   card.empty();
-  card.toggleClass('is-collapsed', !!settings.cardCollapsed);
+  const open = !!settings.cardExpanded;
+  card.toggleClass('is-open', open);
 
-  // 第一行：階段＋完成數＋待補／紅標提醒，點一下收合
-  const head = card.createDiv({ cls: 'wg-ss-card-head' });
-  head.setAttribute('aria-label', settings.cardCollapsed ? '展開' : '收合');
-  head.addEventListener('click', async () => {
-    settings.cardCollapsed = !settings.cardCollapsed;
+  const flow = sum.flow;
+  const green = colorOf(settings, flow[flow.length - 1]);
+  const red = colorOf(settings, '待補');
+
+  // ---- 精簡列（永遠在）----
+  const bar = card.createDiv({ cls: 'wg-ss-card-compact' });
+  bar.setAttribute('aria-label', open ? '收合' : '展開');
+  bar.addEventListener('click', async () => {
+    settings.cardExpanded = !settings.cardExpanded;
     await plugin.saveData(settings);
     plugin.refreshCards();
   });
 
-  const stageColor = colorOf(settings, sum.stage);
-  const pill = head.createSpan({ cls: 'wg-ss-pill' });
-  paintPill(pill, stageColor);
-  paintDot(pill.createSpan({ cls: 'wg-ss-dot' }), stageColor);
-  pill.createSpan({ text: sum.next.done ? '完成' : sum.stage });
-
-  head.createSpan({ cls: 'wg-ss-card-count', text: `${sum.done}/${sum.sections.length} 段完成` });
-
-  if (!settings.cardCollapsed) {
-    if (sum.blockedCount) {
-      const c = head.createSpan({ cls: 'wg-ss-card-chip', text: `待補 ${sum.blockedCount}` });
-      c.style.color = colorOf(settings, '待補');
-    }
-    if (sum.markCount) {
-      const c = head.createSpan({ cls: 'wg-ss-card-chip', text: `紅標 ${sum.markCount}` });
-      c.style.color = '#ff5582';
-    }
+  const main = bar.createSpan({ cls: 'wg-ss-card-main' });
+  if (sum.kind === 'outline') {
+    stageIcon(main, 0, colorOf(settings, flow[0]));
+    main.createSpan({ cls: 'wg-ss-card-stage', text: flow[0] });
+    main.createSpan({ cls: 'wg-ss-card-num', text: `${sum.total} 段` });
+  } else if (sum.kind === 'work') {
+    const c = colorOf(settings, sum.target);
+    stageIcon(main, sum.targetIdx / flow.length, c);
+    main.createSpan({ cls: 'wg-ss-card-stage', text: sum.target });
+    main.createSpan({ cls: 'wg-ss-card-num', text: `${sum.reached}/${sum.total}` });
+  } else if (sum.kind === 'wrap') {
+    stageIcon(main, 1, green);
+    main.createSpan({ cls: 'wg-ss-card-stage', text: '收尾' });
+    main.createSpan({ cls: 'wg-ss-card-num', text: `${sum.checks.filter((c) => c.ok).length}/${sum.checks.length}` });
+  } else {
+    stageIcon(main, 'check', green);
+    main.createSpan({ cls: 'wg-ss-card-stage', text: '可以交稿' });
+  }
+  if (sum.blocked.length) {
+    const b = bar.createSpan({ cls: 'wg-ss-card-alert' });
+    stageIcon(b, 'alert', red);
+    const t = b.createSpan({ text: `待補 ${sum.blocked.length}` });
+    t.style.color = red;
   }
 
-  if (settings.cardCollapsed) return;
+  if (!open) return;
 
-  // 進度條：照文章順序一段一格，點一格跳過去
-  const bar = card.createDiv({ cls: 'wg-ss-bar wg-ss-card-bar' });
-  sum.sections.forEach((sec, i) => {
-    const seg = bar.createDiv({ cls: 'wg-ss-seg' });
-    seg.style.flexGrow = '1';
-    seg.style.backgroundColor = colorOf(settings, sum.effs[i]);
-    seg.setAttribute('aria-label', `${sec.title}｜${sum.effs[i]}`);
-    seg.addEventListener('click', () => jumpTo(plugin.app, view, sec.line - 1));
-  });
+  // ---- 展開：每個階段只回答一個問題 ----
+  const body = card.createDiv({ cls: 'wg-ss-card-body' });
 
-  // 下一步
-  const next = card.createDiv({ cls: 'wg-ss-card-next' });
-  next.createSpan({ cls: 'wg-ss-card-label', text: '下一步' });
-  const body = next.createDiv({ cls: 'wg-ss-card-body' });
-  const verb = body.createSpan({ cls: 'wg-ss-card-verb', text: sum.next.verb });
-  if (sum.next.done) verb.style.color = colorOf(settings, '完成');
+  if (sum.blocked.length) {
+    const g = body.createDiv({ cls: 'wg-ss-card-group' });
+    const h = g.createDiv({ cls: 'wg-ss-card-h', text: '待補' });
+    h.style.color = red;
+    sectionList(g, plugin, view, sum.blocked, 3);
+  }
 
-  const n = sum.next;
-  if (n.target || n.offset != null) {
-    const link = body.createSpan({ cls: 'wg-ss-card-link' });
-    link.setText(n.target ? (n.target.title || '（無標題）') : '跳到第一個');
-    link.addEventListener('click', () => {
-      const line0 = n.target ? n.target.line - 1 : view.editor.offsetToPos(n.offset).line;
-      jumpTo(plugin.app, view, line0);
+  if (sum.kind === 'outline') {
+    const g = body.createDiv({ cls: 'wg-ss-card-group' });
+    g.createDiv({ cls: 'wg-ss-card-h', text: '骨架' });
+    sectionList(g, plugin, view, sum.sections, 8);
+  } else if (sum.kind === 'work') {
+    const g = body.createDiv({ cls: 'wg-ss-card-group' });
+    g.createDiv({ cls: 'wg-ss-card-h', text: STAGE_VERB[sum.target] || `推進到「${sum.target}」` });
+    const c = colorOf(settings, sum.target);
+    const track = g.createDiv({ cls: 'wg-ss-card-track' });
+    sum.sections.forEach((s, i) => {
+      const seg = track.createDiv({ cls: 'wg-ss-card-seg' });
+      const done = flow.indexOf(sum.effs[i]) >= sum.targetIdx;
+      if (done) seg.style.backgroundColor = c;
+      else if (sum.effs[i] === '待補') seg.style.backgroundColor = rgba(red, 0.55);
+      seg.setAttribute('aria-label', `${s.title}｜${sum.effs[i]}`);
+      seg.addEventListener('click', (e) => { e.stopPropagation(); jumpTo(plugin.app, view, s.line - 1); });
     });
+    if (sum.target === flow[1]) {
+      const cur = cursorSection(view, sum.sections);
+      if (cur) {
+        const now = g.createDiv({ cls: 'wg-ss-card-now' });
+        now.createSpan({ cls: 'wg-ss-card-dim', text: '你現在在' });
+        now.createSpan({ cls: 'wg-ss-card-now-title', text: cur.title || '（無標題）' });
+      }
+    }
+    const t = body.createDiv({ cls: 'wg-ss-card-group' });
+    t.createDiv({ cls: 'wg-ss-card-h', text: `還沒到「${sum.target}」` });
+    sectionList(t, plugin, view, sum.todo, 4);
+    if (sum.target !== flow[1] && sum.marks.length) {
+      linkRow(body.createDiv({ cls: 'wg-ss-card-group' }), plugin, view, `紅標 ${sum.marks.length} 個`,
+        view.editor.offsetToPos(sum.marks[0]).line);
+    }
+  } else {
+    const g = body.createDiv({ cls: 'wg-ss-card-group' });
+    for (const ck of sum.checks) {
+      const row = ck.offset != null && !ck.ok
+        ? linkRow(g, plugin, view, ck.label, view.editor.offsetToPos(ck.offset).line)
+        : g.createDiv({ cls: 'wg-ss-card-row' });
+      if (!row.querySelector('.wg-ss-card-row-text')) row.createSpan({ cls: 'wg-ss-card-row-text', text: ck.label });
+      row.addClass(ck.ok ? 'is-ok' : 'is-todo');
+      const icon = createSpan({ cls: 'wg-ss-card-check' });
+      row.prepend(icon);
+      if (ck.ok) stageIcon(icon, 'check', green);
+      else stageIcon(icon, 0, 'var(--text-faint)');
+    }
   }
-  if (n.rest > 0) body.createSpan({ cls: 'wg-ss-card-rest', text: `還有 ${n.rest} ${n.unit}` });
 }
 
 /* ---------- 設定頁 ---------- */
@@ -702,7 +792,7 @@ class StatusSettingTab extends PluginSettingTab {
 
     new Setting(el)
       .setName('右下角總覽卡')
-      .setDesc('顯示整篇在哪個階段、下一步要做什麼。點卡片第一行可以收合。')
+      .setDesc('平常只顯示一條「◔ 白話 5/8」，點一下展開這個階段的細節。')
       .addToggle((t) => t.setValue(p.settings.showCard).onChange(async (v) => { p.settings.showCard = v; await p.saveSettings(); }));
 
     new Setting(el)
@@ -752,7 +842,8 @@ module.exports = class SectionStatusPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
 
-    this.registerEditorExtension([makeField(this), makeEditGuard(this)]);
+    const cursorRefresh = debounce(() => { if (this.settings.cardExpanded) this.refreshCards(); }, 250, true);
+    this.registerEditorExtension([makeField(this), makeEditGuard(this), EditorView.updateListener.of((u) => { if (u.selectionSet && !u.docChanged) cursorRefresh(); })]);
     this.registerView(VIEW_TYPE, (leaf) => new StatusPanel(leaf, this));
     this.addSettingTab(new StatusSettingTab(this.app, this));
 
