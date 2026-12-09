@@ -143,10 +143,16 @@
   position: relative;
 }
 
+/* 文章底部多留空白：捲到最後一行時，字停在卡片上方，不會被蓋住 */
+.wg-ss-card-host .cm-scroller,
+.wg-ss-card-host .markdown-preview-view {
+  padding-bottom: 160px;
+}
+
 .wg-ss-card {
   position: absolute;
-  right: 24px;
-  bottom: 40px; /* 讓開 Obsidian 右下角的狀態列 */
+  right: 36px;
+  bottom: 56px; /* 讓開 Obsidian 右下角的狀態列，和文字保持距離 */
   z-index: 20;
   max-width: 280px;
   font-family: var(--font-interface);
