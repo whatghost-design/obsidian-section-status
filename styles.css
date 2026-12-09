@@ -137,3 +137,107 @@
   border-radius: 12px;
   pointer-events: none;
 }
+
+/* 右下角總覽卡 */
+.wg-ss-card-host {
+  position: relative;
+}
+
+.wg-ss-card {
+  position: absolute;
+  right: 24px;
+  bottom: 40px; /* 讓開 Obsidian 右下角的狀態列 */
+  z-index: 20;
+  width: 260px;
+  padding: 10px 12px 12px;
+  box-sizing: border-box;
+  font-family: var(--font-interface);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.wg-ss-card.is-collapsed {
+  width: auto;
+  padding: 6px 8px;
+  border-radius: 100px;
+}
+
+.wg-ss-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.wg-ss-card .wg-ss-pill {
+  margin-left: 0;
+  top: 0;
+}
+
+.wg-ss-card-count {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wg-ss-card-chip {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wg-ss-card-bar {
+  margin: 10px 0 10px;
+  cursor: pointer;
+}
+
+.wg-ss-card-bar .wg-ss-seg:hover {
+  filter: brightness(1.25);
+}
+
+.wg-ss-card-next {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.wg-ss-card-label {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.wg-ss-card-body {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+}
+
+.wg-ss-card-verb {
+  font-weight: 600;
+}
+
+.wg-ss-card-link {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.wg-ss-card-link:hover {
+  text-decoration: underline;
+}
+
+.wg-ss-card-rest {
+  color: var(--text-faint);
+  white-space: nowrap;
+}

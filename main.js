@@ -12,6 +12,9 @@ const VIEW_TYPE = 'wg-section-status-panel';
 
 const DEFAULT_SETTINGS = {
   levels: 'h2', // h2 | h2h3 | all
+  showCard: true, // 右下角總覽卡
+  cardCollapsed: false,
+  cardSkip: '快速摘要', // 總覽不算進度的標題（逗號分隔）
   statuses: [
     { name: '架構', color: '#8b919a', cycle: true, tint: false },
     { name: '白話', color: '#d4a017', cycle: true, tint: false },
@@ -534,6 +537,147 @@ class StatusPanel extends ItemView {
   }
 }
 
+/* ---------- 右下角總覽卡：整篇在哪個階段、下一步做什麼 ---------- */
+
+// 每個狀態「下一步要做的事」；自訂的狀態名稱沒對到就用通用說法
+const NEXT_ACTION = { '架構': '寫成白話', '白話': '潤稿', '潤過': '最後確認', '待補': '補資料' };
+const MARK_RE = /<mark\b/gi;
+
+// 整篇摘要。規則照她的寫法：全篇先寫到白話再一起潤 → 永遠先推進「最落後的那一批」
+function summarize(text, settings, frontmatter) {
+  const skip = (settings.cardSkip || '').split(/[,，、]/).map((t) => t.trim()).filter(Boolean);
+  const sections = parseText(text, settings).sections.filter((s) => !skip.includes(s.title));
+  if (!sections.length) return null;
+
+  const flow = settings.statuses.filter((s) => s.cycle).map((s) => s.name);
+  const last = flow[flow.length - 1];
+  const effs = sections.map((s) => effectiveStatus(settings, s));
+
+  let stageIdx = Infinity;
+  effs.forEach((e) => { const i = flow.indexOf(e); if (i !== -1 && i < stageIdx) stageIdx = i; });
+  const stage = stageIdx === Infinity ? last : flow[stageIdx];
+
+  const blocked = sections.filter((s, i) => !flow.includes(effs[i])); // 待補（不在輪替裡的狀態）
+  const marks = [];
+  MARK_RE.lastIndex = 0;
+  let m;
+  while ((m = MARK_RE.exec(text))) marks.push(m.index);
+
+  let next;
+  if (blocked.length) {
+    const eff = effectiveStatus(settings, blocked[0]);
+    next = { verb: NEXT_ACTION[eff] || `處理「${eff}」`, target: blocked[0], rest: blocked.length - 1, unit: '段' };
+  } else if (stage !== last) {
+    const todo = sections.filter((s, i) => effs[i] === stage);
+    next = { verb: NEXT_ACTION[stage] || `推進到「${flow[stageIdx + 1]}」`, target: todo[0], rest: todo.length - 1, unit: '段' };
+  } else if (marks.length) {
+    next = { verb: '處理紅標', offset: marks[0], rest: marks.length - 1, unit: '個' };
+  } else if (frontmatter && 'google_doc' in frontmatter && !frontmatter.google_doc) {
+    next = { verb: '上傳 Google 文件', rest: 0 };
+  } else {
+    next = { verb: '可以交稿了', rest: 0, done: true };
+  }
+
+  return {
+    sections,
+    effs,
+    stage,
+    done: effs.filter((e) => e === last).length,
+    blockedCount: blocked.length,
+    markCount: marks.length,
+    next,
+  };
+}
+
+function jumpTo(app, view, line0) {
+  if (view.getMode && view.getMode() === 'preview') {
+    view.currentMode?.applyScroll?.(line0);
+    return;
+  }
+  const pos = { line: line0, ch: 0 };
+  view.editor.setCursor(pos);
+  view.editor.scrollIntoView({ from: pos, to: pos }, true);
+  app.workspace.setActiveLeaf(view.leaf, { focus: true });
+}
+
+function renderCard(plugin, view) {
+  const host = view.containerEl;
+  let card = host.querySelector(':scope > .wg-ss-card');
+  const settings = plugin.settings;
+  const sum = settings.showCard && view.file
+    ? summarize(view.getViewData(), settings, plugin.app.metadataCache.getFileCache(view.file)?.frontmatter)
+    : null;
+
+  if (!sum) {
+    card?.remove();
+    return;
+  }
+  if (!card) {
+    host.addClass('wg-ss-card-host');
+    card = host.createDiv({ cls: 'wg-ss-card' });
+  }
+  card.empty();
+  card.toggleClass('is-collapsed', !!settings.cardCollapsed);
+
+  // 第一行：階段＋完成數＋待補／紅標提醒，點一下收合
+  const head = card.createDiv({ cls: 'wg-ss-card-head' });
+  head.setAttribute('aria-label', settings.cardCollapsed ? '展開' : '收合');
+  head.addEventListener('click', async () => {
+    settings.cardCollapsed = !settings.cardCollapsed;
+    await plugin.saveData(settings);
+    plugin.refreshCards();
+  });
+
+  const stageColor = colorOf(settings, sum.stage);
+  const pill = head.createSpan({ cls: 'wg-ss-pill' });
+  paintPill(pill, stageColor);
+  paintDot(pill.createSpan({ cls: 'wg-ss-dot' }), stageColor);
+  pill.createSpan({ text: sum.next.done ? '完成' : sum.stage });
+
+  head.createSpan({ cls: 'wg-ss-card-count', text: `${sum.done}/${sum.sections.length} 段完成` });
+
+  if (!settings.cardCollapsed) {
+    if (sum.blockedCount) {
+      const c = head.createSpan({ cls: 'wg-ss-card-chip', text: `待補 ${sum.blockedCount}` });
+      c.style.color = colorOf(settings, '待補');
+    }
+    if (sum.markCount) {
+      const c = head.createSpan({ cls: 'wg-ss-card-chip', text: `紅標 ${sum.markCount}` });
+      c.style.color = '#ff5582';
+    }
+  }
+
+  if (settings.cardCollapsed) return;
+
+  // 進度條：照文章順序一段一格，點一格跳過去
+  const bar = card.createDiv({ cls: 'wg-ss-bar wg-ss-card-bar' });
+  sum.sections.forEach((sec, i) => {
+    const seg = bar.createDiv({ cls: 'wg-ss-seg' });
+    seg.style.flexGrow = '1';
+    seg.style.backgroundColor = colorOf(settings, sum.effs[i]);
+    seg.setAttribute('aria-label', `${sec.title}｜${sum.effs[i]}`);
+    seg.addEventListener('click', () => jumpTo(plugin.app, view, sec.line - 1));
+  });
+
+  // 下一步
+  const next = card.createDiv({ cls: 'wg-ss-card-next' });
+  next.createSpan({ cls: 'wg-ss-card-label', text: '下一步' });
+  const body = next.createDiv({ cls: 'wg-ss-card-body' });
+  const verb = body.createSpan({ cls: 'wg-ss-card-verb', text: sum.next.verb });
+  if (sum.next.done) verb.style.color = colorOf(settings, '完成');
+
+  const n = sum.next;
+  if (n.target || n.offset != null) {
+    const link = body.createSpan({ cls: 'wg-ss-card-link' });
+    link.setText(n.target ? (n.target.title || '（無標題）') : '跳到第一個');
+    link.addEventListener('click', () => {
+      const line0 = n.target ? n.target.line - 1 : view.editor.offsetToPos(n.offset).line;
+      jumpTo(plugin.app, view, line0);
+    });
+  }
+  if (n.rest > 0) body.createSpan({ cls: 'wg-ss-card-rest', text: `還有 ${n.rest} ${n.unit}` });
+}
+
 /* ---------- 設定頁 ---------- */
 
 class StatusSettingTab extends PluginSettingTab {
@@ -555,6 +699,16 @@ class StatusSettingTab extends PluginSettingTab {
         .addOption('all', '所有標題（H2–H6）')
         .setValue(p.settings.levels)
         .onChange(async (v) => { p.settings.levels = v; await p.saveSettings(); }));
+
+    new Setting(el)
+      .setName('右下角總覽卡')
+      .setDesc('顯示整篇在哪個階段、下一步要做什麼。點卡片第一行可以收合。')
+      .addToggle((t) => t.setValue(p.settings.showCard).onChange(async (v) => { p.settings.showCard = v; await p.saveSettings(); }));
+
+    new Setting(el)
+      .setName('總覽不算進度的標題')
+      .setDesc('例如上稿時才產生的「快速摘要」。多個用逗號分開，要跟標題完全一樣。')
+      .addText((t) => t.setValue(p.settings.cardSkip).onChange(async (v) => { p.settings.cardSkip = v; await p.saveSettings(); }));
 
     new Setting(el)
       .setName('狀態')
@@ -638,13 +792,34 @@ module.exports = class SectionStatusPlugin extends Plugin {
       },
     });
 
-    const refreshPanel = debounce(() => this.refreshPanels(), 300, true);
+    this.addCommand({
+      id: 'toggle-card',
+      name: '顯示／隱藏右下角總覽卡',
+      callback: async () => {
+        this.settings.showCard = !this.settings.showCard;
+        await this.saveSettings();
+      },
+    });
+
+    const refreshPanel = debounce(() => { this.refreshPanels(); this.refreshCards(); }, 300, true);
     this.registerEvent(this.app.workspace.on('editor-change', refreshPanel));
     this.registerEvent(this.app.workspace.on('active-leaf-change', refreshPanel));
     this.registerEvent(this.app.workspace.on('file-open', refreshPanel));
+    this.registerEvent(this.app.workspace.on('layout-change', refreshPanel));
+    this.registerEvent(this.app.metadataCache.on('changed', refreshPanel)); // google_doc 填好後更新
+    this.app.workspace.onLayoutReady(() => this.refreshCards());
   }
 
-  onunload() {}
+  onunload() {
+    document.querySelectorAll('.wg-ss-card').forEach((el) => el.remove());
+    document.querySelectorAll('.wg-ss-card-host').forEach((el) => el.removeClass('wg-ss-card-host'));
+  }
+
+  refreshCards() {
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (leaf.view instanceof MarkdownView) renderCard(this, leaf.view);
+    });
+  }
 
   changeAtCursor(editor, pick) {
     const { sections } = parseText(editor.getValue(), this.settings);
@@ -692,5 +867,6 @@ module.exports = class SectionStatusPlugin extends Plugin {
     await this.saveData(this.settings);
     this.refreshEditors();
     this.refreshPanels();
+    this.refreshCards();
   }
 };
